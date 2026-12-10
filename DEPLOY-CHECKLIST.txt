@@ -1,0 +1,17 @@
+APPLYRIGHT AUTOMATION DEPLOY CHECKLIST
+
+[ ] Existing APPLYRIGHT project code extracted
+[ ] Automation files merged into same project
+[ ] npm install completed
+[ ] Supabase automation.sql executed
+[ ] Vercel project imported from GitHub
+[ ] NEXT_PUBLIC_SUPABASE_URL added
+[ ] NEXT_PUBLIC_SUPABASE_ANON_KEY added
+[ ] SUPABASE_SERVICE_ROLE_KEY added as server-only secret
+[ ] CRON_SECRET generated and added
+[ ] vercel.json included at project root
+[ ] Deployment successful
+[ ] Manual cron endpoint test returns JSON
+[ ] discovered_items table receives candidates
+[ ] Admin review + publish workflow tested
+[ ] Privacy policy, terms, contact details and disclaimer published
