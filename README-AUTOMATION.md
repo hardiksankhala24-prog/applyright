@@ -3,7 +3,7 @@
 This is an automation upgrade for the APPLYRIGHT Next.js + Supabase project.
 
 ## What is automated
-- Every 15 minutes, a scheduled job checks the configured public official pages.
+- On the configured Vercel Hobby schedule (daily at 09:00 UTC / 14:30 IST), a scheduled job checks the configured public official pages.
 - It follows relevant recruitment/advertisement/PDF links on those pages.
 - It restricts discovered links to the official domains configured in `lib/sources.ts`.
 - It stores new links in Supabase `discovered_items`, with duplicate URL protection.
@@ -26,12 +26,12 @@ Therefore new discoveries enter an admin review queue. Once the record is verifi
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
    - `SUPABASE_SERVICE_ROLE_KEY` (server only; NEVER prefix with NEXT_PUBLIC)
    - `CRON_SECRET` (long random value)
-5. Deploy to Vercel. The included `vercel.json` schedules the scan every 15 minutes on plans that support the configured cron frequency. Check your current plan's cron limits.
+5. Deploy to Vercel. The included `vercel.json` schedules one daily scan at 09:00 UTC (14:30 IST), compatible with the Hobby plan daily-cron limit.
 6. Test manually:
    `GET https://YOUR-DOMAIN/api/automation/scan`
    Header: `Authorization: Bearer YOUR_CRON_SECRET`
    It should return a JSON report. Do not put the secret in a browser URL.
-7. Review discovered links in Supabase table `discovered_items`. The current upgrade stores the queue; connect it to a protected admin review UI as the next development step.
+7. Run `supabase/monitoring.sql` once in Supabase SQL Editor to create scan history. The protected dashboard is available at `/admin/monitoring`. Review new links at `/admin/discoveries`; discoveries are not auto-published.
 
 ## Add more sources
 Edit `lib/sources.ts`. Use the official public page URL and exact official host. Do not add search-engine result pages, coaching sites or unofficial job blogs as trusted sources. Check each site's terms/robots rules and do not bypass login, CAPTCHA, rate limits or other access controls.
@@ -42,3 +42,7 @@ Edit `lib/sources.ts`. Use the official public page URL and exact official host.
 - A discovered link is not a verified vacancy. Confirm post name, advertisement number, dates, eligibility, fees, corrigenda and whether applications are open against the original notice before publishing.
 - Do not promise "all vacancies instantly". The scanner runs on a schedule, and some sources may not expose a machine-readable feed/API.
 - To make it production-grade, build PDF text extraction, per-source parsers, change/corrigendum tracking, email/WhatsApp notification provider, retry queue, monitoring alerts, backups and a full review dashboard.
+
+## Monitoring upgrade
+
+The scanner stores each run and per-source result in `public.scan_runs`. This provides historical monitoring without Vercel Observability Plus. Run `supabase/monitoring.sql` once before relying on the monitoring page. The scanner counts only newly inserted URLs as new discoveries; previously seen URLs are not counted again.

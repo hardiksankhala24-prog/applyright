@@ -1,2 +1,4 @@
 
 .discovery-card{border:1px solid #e4ecef;border-radius:10px;padding:16px;margin:14px 0;display:grid;gap:9px}.discovery-card strong{font:700 14px Manrope}.discovery-card small{font-size:10px;color:#81919a}.discovery-card a{font-size:11px;color:#0b9a81}.discovery-actions{display:flex;gap:8px}.discovery-actions button{border:1px solid #dce8e9;background:#f7fbfa;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:11px;color:#315362}
+.monitor-error{color:#b42318;font-size:12px;margin:4px 0}
+.admin-tools{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0 20px}.admin-tools a{display:inline-block;border:1px solid #dce8e9;border-radius:8px;padding:9px 13px;color:#087f70;text-decoration:none;font-size:13px;font-weight:700}
