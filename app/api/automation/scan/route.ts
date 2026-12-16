@@ -164,8 +164,21 @@ export async function GET(req: Request) {
           row.discovered += data?.length ?? 0;
         }
       } catch (error) {
-        row.error =
-          error instanceof Error ? error.message : "Unknown scanner error";
+        if (error instanceof Error) {
+          const cause = (error as Error & { cause?: unknown }).cause;
+          if (cause && typeof cause === "object") {
+            const details = cause as { code?: string; message?: string };
+            row.error = [
+              error.message,
+              details.code ? `code=${details.code}` : "",
+              details.message ? `cause=${details.message}` : "",
+            ].filter(Boolean).join(" | ");
+          } else {
+            row.error = error.message;
+          }
+        } else {
+          row.error = "Unknown scanner error";
+        }
       }
 
       report.push(row);
