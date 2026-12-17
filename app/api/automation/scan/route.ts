@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { load } from "cheerio";
-import { SOURCES, KEYWORDS } from "@/lib/sources";
+import { SOURCES } from "@/lib/sources";
 import { adminDb } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -53,42 +53,64 @@ function cleanText(value: string): string {
 }
 
 function looksRelevant(...values: string[]): boolean {
-  const haystack = values.join(" ").toLowerCase();
+  // Only use the link's own label, attributes and URL.
+  // Parent/section text can contain unrelated words from the whole page.
+  const linkDetails = values.slice(0, 5).join(" ").toLowerCase();
 
-  const extraKeywords = [
+  const excludedTerms = [
+    "sitemap",
+    "policy",
+    "feedback",
+    "faq",
+    "helpdesk",
+    "help desk",
+    "skip to content",
+    "privacy",
+    "terms and conditions",
+    "contact us",
+    "about us",
+    "information",
+  ];
+
+  if (excludedTerms.some((term) => linkDetails.includes(term))) {
+    return false;
+  }
+
+  const opportunityTerms = [
     "recruitment",
-    "advertisement",
+    "recruitment notice",
+    "recruitment advertisement",
     "vacancy",
     "vacancies",
+    "advertisement",
     "notification",
     "apply online",
     "online application",
     "application form",
-    "career",
-    "careers",
-    "job",
-    "jobs",
     "selection process",
-    "recruitment notice",
-    "recruitment advertisement",
+    "scholarship",
+    "scholarships",
+    "post matric",
+    "pre matric",
+    "scholarship application",
+    "admission",
+    "admissions",
+    "internship",
+    "internships",
+    "skill development",
     "भर्ती",
     "विज्ञप्ति",
     "विज्ञापन",
-    "आवेदन",
-    "पदों",
-    "नियुक्ति",
-    "रिक्तियां",
     "रिक्त पद",
-    "भर्ती प्रक्रिया",
+    "रिक्तियां",
+    "छात्रवृत्ति",
+    "प्रवेश",
+    "इंटर्नशिप",
   ];
 
-  const keywords = [...KEYWORDS, ...extraKeywords];
-
-  return (
-    keywords.some((keyword) =>
-      haystack.includes(keyword.toLowerCase())
-    ) || /\.pdf(?:$|\?)/i.test(haystack)
-  );
+  // A PDF is not automatically relevant. Its visible name or URL
+  // must contain an opportunity-related term too.
+  return opportunityTerms.some((term) => linkDetails.includes(term));
 }
 
 function getPdfTitle(url: string): string {
