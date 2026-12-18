@@ -18,6 +18,7 @@ export default function Discoveries() {
   const [items, setItems] = useState<Item[]>([]);
   const [msg, setMsg] = useState("Loading...");
   const [ok, setOk] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
 
   async function load() {
     if (!supabase) {
@@ -25,10 +26,9 @@ export default function Discoveries() {
       return;
     }
 
-    const { data: userData, error: userError } =
-      await supabase.auth.getUser();
+    const { data: userData } = await supabase.auth.getUser();
 
-    if (userError || !userData.user) {
+    if (!userData.user) {
       setMsg("Please sign in first.");
       return;
     }
@@ -39,12 +39,7 @@ export default function Discoveries() {
       .eq("id", userData.user.id)
       .single();
 
-    if (profileError) {
-      setMsg("Profile Error: " + profileError.message);
-      return;
-    }
-
-    if (profile?.role !== "admin") {
+    if (profileError || profile?.role !== "admin") {
       setMsg("Admin access required.");
       return;
     }
@@ -68,6 +63,14 @@ export default function Discoveries() {
   useEffect(() => {
     load();
   }, []);
+
+  function importItem(item: Item) {
+    localStorage.setItem(
+      "applyright_discovery_import",
+      JSON.stringify(item)
+    );
+    window.location.href = "/admin";
+  }
 
   async function mark(id: string, status: "approved" | "rejected") {
     if (!supabase) return;
@@ -96,8 +99,7 @@ export default function Discoveries() {
         <h1>Detected official links</h1>
 
         <p>
-          Automation finds possible recruitment links.
-          Check the original source before publishing.
+          Check the original official source before publishing.
         </p>
 
         <div className="admin-status">{msg}</div>
@@ -120,23 +122,42 @@ export default function Discoveries() {
                     {new Date(item.detected_at).toLocaleString("en-IN")}
                   </small>
 
-                  <a
-                    href={item.source_url}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpanded(expanded === item.id ? null : item.id)
+                    }
                   >
-                    Open official source ↗
-                  </a>
+                    {expanded === item.id ? "Hide Details" : "View Details"}
+                  </button>
 
-                  {item.notification_url && (
-                    <a
-                      href={item.notification_url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Open PDF ↗
-                    </a>
+                  {expanded === item.id && (
+                    <div>
+                      <p>Source: {item.source_name}</p>
+                      <a href={item.source_url} target="_blank" rel="noreferrer">
+                        Open official source ↗
+                      </a>
+
+                      {item.notification_url && (
+                        <p>
+                          <a
+                            href={item.notification_url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open notification PDF ↗
+                          </a>
+                        </p>
+                      )}
+                    </div>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => importItem(item)}
+                  >
+                    Import to Publish Form
+                  </button>
 
                   <div className="discovery-actions">
                     <button onClick={() => mark(item.id, "approved")}>
