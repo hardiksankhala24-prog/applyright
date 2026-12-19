@@ -330,9 +330,13 @@ export async function GET(req: Request) {
               row.discovered = data?.length ?? 0;
             }
           } catch (error) {
-            row.error = error instanceof Error
-              ? `${error.name}: ${error.message}`
-              : String(error);
+            const err = error as any;
+            row.error = [
+              err?.name,
+              err?.message,
+              err?.cause?.code,
+              err?.cause?.message
+            ].filter(Boolean).join(" | ");
           }
 
           return row;
@@ -444,4 +448,5 @@ export async function GET(req: Request) {
     );
   }
 }
+
 
