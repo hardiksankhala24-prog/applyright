@@ -243,7 +243,7 @@ export async function GET(req: Request) {
   }
 
   try {
-    const batchSize = 3;
+    const batchSize = SOURCES.length;
 
     for (let i = 0; i < SOURCES.length; i += batchSize) {
       const batch = SOURCES.slice(i, i + batchSize);
@@ -263,7 +263,7 @@ export async function GET(req: Request) {
                   "APPLYRIGHT-OpportunityMonitor/1.0 (public-page monitoring)",
                 Accept: "text/html,application/xhtml+xml",
               },
-              signal: AbortSignal.timeout(12000),
+              signal: AbortSignal.timeout(7000),
               cache: "no-store",
             });
 
