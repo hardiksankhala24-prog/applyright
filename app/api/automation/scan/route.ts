@@ -330,10 +330,9 @@ export async function GET(req: Request) {
               row.discovered = data?.length ?? 0;
             }
           } catch (error) {
-            row.error =
-              error instanceof Error
-                ? error.message
-                : "Unknown scanner error";
+            row.error = error instanceof Error
+              ? `${error.name}: ${error.message}`
+              : String(error);
           }
 
           return row;
@@ -445,3 +444,4 @@ export async function GET(req: Request) {
     );
   }
 }
+
