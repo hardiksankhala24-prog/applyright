@@ -243,7 +243,7 @@ export async function GET(req: Request) {
   }
 
   try {
-    const batchSize = SOURCES.length;
+    const batchSize = 3;
 
     for (let i = 0; i < SOURCES.length; i += batchSize) {
       const batch = SOURCES.slice(i, i + batchSize);
