@@ -243,117 +243,105 @@ export async function GET(req: Request) {
   }
 
   try {
-    for (const source of SOURCES) {
-      const row: SourceResult = {
-        source: source.name,
-        scanned: 0,
-        discovered: 0,
-      };
+    const batchSize = 3;
 
-      try {
-        const response = await fetch(source.url, {
-          headers: {
-            "User-Agent":
-              "APPLYRIGHT-OpportunityMonitor/1.0 (public-page monitoring)",
-            Accept: "text/html,application/xhtml+xml",
-          },
-          signal: AbortSignal.timeout(15000),
-          cache: "no-store",
-        });
+    for (let i = 0; i < SOURCES.length; i += batchSize) {
+      const batch = SOURCES.slice(i, i + batchSize);
 
-        if (!response.ok) {
-          throw new Error(`Source returned HTTP ${response.status}`);
-        }
+      const batchResults = await Promise.all(
+        batch.map(async (source): Promise<SourceResult> => {
+          const row: SourceResult = {
+            source: source.name,
+            scanned: 0,
+            discovered: 0,
+          };
 
-        if (
-          response.url &&
-          !isOfficial(response.url, source.allowedHosts)
-        ) {
-          throw new Error(
-            "Source redirected outside its approved domain"
-          );
-        }
+          try {
+            const response = await fetch(source.url, {
+              headers: {
+                "User-Agent":
+                  "APPLYRIGHT-OpportunityMonitor/1.0 (public-page monitoring)",
+                Accept: "text/html,application/xhtml+xml",
+              },
+              signal: AbortSignal.timeout(12000),
+              cache: "no-store",
+            });
 
-        const contentType =
-          response.headers.get("content-type") || "";
+            if (!response.ok) {
+              throw new Error(`Source returned HTTP ${response.status}`);
+            }
 
-        if (
-          contentType &&
-          !contentType.includes("text/html") &&
-          !contentType.includes("application/xhtml+xml")
-        ) {
-          throw new Error(
-            `Unsupported content type: ${contentType}`
-          );
-        }
+            if (
+              response.url &&
+              !isOfficial(response.url, source.allowedHosts)
+            ) {
+              throw new Error(
+                "Source redirected outside its approved domain"
+              );
+            }
 
-        const html = await response.text();
+            const contentType =
+              response.headers.get("content-type") || "";
 
-        const candidates = extractCandidates(
-          html,
-          response.url || source.url,
-          source.allowedHosts
-        );
+            if (
+              contentType &&
+              !contentType.includes("text/html") &&
+              !contentType.includes("application/xhtml+xml")
+            ) {
+              throw new Error(
+                `Unsupported content type: ${contentType}`
+              );
+            }
 
-        row.scanned = candidates.length;
+            const html = await response.text();
 
-        for (const item of candidates) {
-          const { data, error } = await adminDb
-            .from("discovered_items")
-            .upsert(
-              {
+            const candidates = extractCandidates(
+              html,
+              response.url || source.url,
+              source.allowedHosts
+            );
+
+            row.scanned = candidates.length;
+
+            if (candidates.length > 0) {
+              const rows = candidates.map((item) => ({
                 source_name: source.name,
                 title: item.title,
                 source_url: item.url,
                 notification_url: item.pdf,
                 status: "needs_review",
                 detected_at: new Date().toISOString(),
-              },
-              {
-                onConflict: "source_url",
-                ignoreDuplicates: true,
+              }));
+
+              const { data, error } = await adminDb
+                .from("discovered_items")
+                .upsert(rows, {
+                  onConflict: "source_url",
+                  ignoreDuplicates: true,
+                })
+                .select("id");
+
+              if (error) {
+                throw new Error(
+                  `Database save failed: ${error.message}`
+                );
               }
-            )
-            .select("id");
 
-          if (error) {
-            throw new Error(
-              `Database save failed: ${error.message}`
-            );
+              row.discovered = data?.length ?? 0;
+            }
+          } catch (error) {
+            row.error =
+              error instanceof Error
+                ? error.message
+                : "Unknown scanner error";
           }
 
-          row.discovered += data?.length ?? 0;
-        }
-      } catch (error) {
-        if (error instanceof Error) {
-          const cause = (error as Error & {
-            cause?: unknown;
-          }).cause;
+          return row;
+        })
+      );
 
-          if (cause && typeof cause === "object") {
-            const details = cause as {
-              code?: string;
-              message?: string;
-            };
-
-            row.error = [
-              error.message,
-              details.code ? `code=${details.code}` : "",
-              details.message ? `cause=${details.message}` : "",
-            ]
-              .filter(Boolean)
-              .join(" | ");
-          } else {
-            row.error = error.message;
-          }
-        } else {
-          row.error = "Unknown scanner error";
-        }
-      }
-
-      report.push(row);
+      report.push(...batchResults);
     }
-
     const successfulSources = report.filter(
       (item) => !item.error
     ).length;
