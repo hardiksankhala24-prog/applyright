@@ -1,0 +1,27 @@
+name: ApplyRight Network Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Test Rajasthan Government Websites
+        run: |
+          urls=(
+            "https://rssb.rajasthan.gov.in/"
+            "https://rpsc.rajasthan.gov.in/"
+            "https://sje.rajasthan.gov.in/"
+            "https://sjmsnew.rajasthan.gov.in/scholarship"
+            "https://hte.rajasthan.gov.in/"
+            "https://dceapp.rajasthan.gov.in/"
+            "https://employment.rajasthan.gov.in/"
+          )
+
+          for url in "${urls[@]}"; do
+            echo "================================"
+            echo "Testing: $url"
+            curl -L -I --max-time 20 "$url" || true
+          done
