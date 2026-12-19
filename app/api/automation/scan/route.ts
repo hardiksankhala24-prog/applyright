@@ -263,7 +263,7 @@ export async function GET(req: Request) {
                   "APPLYRIGHT-OpportunityMonitor/1.0 (public-page monitoring)",
                 Accept: "text/html,application/xhtml+xml",
               },
-              signal: AbortSignal.timeout(7000),
+              signal: AbortSignal.timeout(20000),
               cache: "no-store",
             });
 
