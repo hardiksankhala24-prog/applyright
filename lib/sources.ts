@@ -1,4 +1,4 @@
-/**
+﻿/**
  * ApplyRight Rajasthan
  * Official public opportunity sources.
  * Scanner monitors public pages only.
@@ -63,7 +63,6 @@ export const SOURCES = [
 ] as const;
 
 export const KEYWORDS = [
-  // Government jobs
   "recruitment",
   "advertisement",
   "vacancy",
@@ -75,8 +74,6 @@ export const KEYWORDS = [
   "direct recruitment",
   "job opening",
   "post wise vacancy",
-
-  // Scholarships and schemes
   "scholarship",
   "scholarships",
   "fellowship",
@@ -88,8 +85,6 @@ export const KEYWORDS = [
   "scheme",
   "student",
   "application",
-
-  // Admissions
   "admission",
   "admissions",
   "online admission",
@@ -98,8 +93,6 @@ export const KEYWORDS = [
   "counselling",
   "entrance examination",
   "prospectus",
-
-  // Internship and skill programs
   "internship",
   "intern",
   "apprenticeship",
@@ -108,8 +101,6 @@ export const KEYWORDS = [
   "training programme",
   "training program",
   "placement",
-
-  // Hindi keywords
   "भर्ती",
   "विज्ञप्ति",
   "विज्ञापन",
