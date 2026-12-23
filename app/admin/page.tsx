@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
 import { supabase } from "@/lib/supabase";
-import Link from "next/link";
 
 type FormState = {
   title: string;
@@ -47,22 +47,23 @@ function extractDate(text: string) {
 
 export default function Admin() {
   const [form, setForm] = useState<FormState>(initial);
-  const [msg, setMsg] = useState("Checking administrator access…");
+  const [msg, setMsg] = useState("Checking administrator access...");
   const [allowed, setAllowed] = useState(false);
   const [user, setUser] = useState("");
   const [extracting, setExtracting] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
   useEffect(() => {
-    (async () => {
+    async function checkAdmin() {
       if (!supabase) {
         setMsg("Configure Supabase first.");
         return;
       }
 
-      const { data } = await supabase.auth.getUser();
+      const { data, error: authError } =
+        await supabase.auth.getUser();
 
-      if (!data.user) {
+      if (authError || !data.user) {
         setMsg("Please sign in first.");
         return;
       }
@@ -105,13 +106,13 @@ export default function Admin() {
             );
 
             setMsg(
-              "Discovery imported. Verify details and extract PDF information."
+              "Discovery imported. Verify details before publishing."
             );
           } catch {
             localStorage.removeItem(
               "applyright_discovery_import"
             );
-            setMsg("Could not import discovery. Please try again.");
+            setMsg("Could not import discovery.");
           }
         } else {
           setMsg("Administrator access granted.");
@@ -119,11 +120,16 @@ export default function Admin() {
       } else {
         setMsg("Administrator access required.");
       }
-    })();
+    }
+
+    checkAdmin();
   }, []);
 
   const update = (key: keyof FormState, value: string) => {
-    setForm((old) => ({ ...old, [key]: value }));
+    setForm((old) => ({
+      ...old,
+      [key]: value,
+    }));
   };
 
   async function extractPDF() {
@@ -138,14 +144,20 @@ export default function Admin() {
     try {
       const response = await fetch("/api/automation/extract", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: form.notification_url }),
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          url: form.notification_url,
+        }),
       });
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error || "PDF extraction failed.");
+        throw new Error(
+          result.error || "PDF extraction failed."
+        );
       }
 
       const text = result.text as string;
@@ -160,7 +172,9 @@ export default function Admin() {
       );
 
       const qualificationIndex = lines.findIndex((line) =>
-        /qualification|educational qualification|शैक्षणिक योग्यता/i.test(line)
+        /qualification|educational qualification|शैक्षणिक योग्यता/i.test(
+          line
+        )
       );
 
       const qualification =
@@ -171,18 +185,22 @@ export default function Admin() {
               .slice(0, 300)
           : "";
 
-      const date = extractDate(
-        lines.find((line) =>
-          /last date|closing date|application deadline|अंतिम तिथि/i.test(line)
-        ) || ""
+      const dateLine = lines.find((line) =>
+        /last date|closing date|application deadline|अंतिम तिथि/i.test(
+          line
+        )
       );
+
+      const date = extractDate(dateLine || "");
 
       const title =
         lines.find(
           (line) =>
             line.length > 8 &&
             line.length < 150 &&
-            /recruitment|vacancy|advertisement|भर्ती|आवेदन/i.test(line)
+            /recruitment|vacancy|advertisement|भर्ती|आवेदन/i.test(
+              line
+            )
         ) || "";
 
       setForm((old) => ({
@@ -199,41 +217,91 @@ export default function Admin() {
       );
     } catch (error) {
       setMsg(
-        error instanceof Error ? error.message : "PDF extraction failed."
+        error instanceof Error
+          ? error.message
+          : "PDF extraction failed."
       );
     } finally {
       setExtracting(false);
     }
   }
 
-  async function publish(e: React.FormEvent) {
+  async function publish(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
-    if (!supabase || !allowed) return;
+    if (!supabase || !allowed) {
+      setMsg("Supabase connection or admin access missing.");
+      return;
+    }
 
     setPublishing(true);
+    setMsg("Publishing opportunity...");
 
     try {
-      const { data } = await supabase.auth.getUser();
+      const { data, error: authError } =
+        await supabase.auth.getUser();
 
-      if (!data.user) {
-        setMsg("Please sign in again.");
-        return;
+      if (authError || !data.user) {
+        throw new Error("Please sign in again.");
       }
 
-      const { error } = await supabase.from("opportunities").insert({
-        ...form,
+      const record = {
+        title: form.title.trim(),
+        department: form.department.trim(),
+        category: form.category,
+        location: form.location.trim() || "Rajasthan",
         posts: form.posts ? Number(form.posts) : null,
+        qualification: form.qualification.trim() || null,
+        last_date: form.last_date || null,
+        status: form.status,
+        official_url: form.official_url.trim(),
+        notification_url:
+          form.notification_url.trim() || null,
+        description: form.description.trim() || null,
         created_by: data.user.id,
         verified_at: new Date().toISOString().slice(0, 10),
-      });
+      };
+
+      if (!record.title || !record.department || !record.official_url) {
+        throw new Error(
+          "Please fill in title, department and official URL."
+        );
+      }
+
+      if (
+        record.posts !== null &&
+        (!Number.isInteger(record.posts) || record.posts < 0)
+      ) {
+        throw new Error("Please enter a valid number of posts.");
+      }
+
+      const { data: inserted, error } = await supabase
+        .from("opportunities")
+        .insert(record)
+        .select("id")
+        .single();
 
       if (error) {
-        setMsg(error.message);
-      } else {
-        setMsg("Opportunity published successfully.");
-        setForm(initial);
+        throw new Error(error.message);
       }
+
+      if (!inserted) {
+        throw new Error("Database did not confirm the inserted listing.");
+      }
+
+      setMsg(
+        "SUCCESS! Opportunity published. Listing ID: " +
+          inserted.id
+      );
+
+      setForm(initial);
+    } catch (error) {
+      setMsg(
+        "PUBLISH ERROR: " +
+          (error instanceof Error
+            ? error.message
+            : "Unknown error")
+      );
     } finally {
       setPublishing(false);
     }
@@ -242,44 +310,92 @@ export default function Admin() {
   return (
     <main className="admin-page">
       <div className="admin-wrap">
-        <Link href="/">← Back to APPLYRIGHT</Link>
+        <div className="admin-header">
+          <h1>Opportunity Admin</h1>
+          <p>{user}</p>
+        </div>
 
-        <h1>Opportunity Admin</h1>
-        <p>{user}</p>
-
-        <div className="admin-status">{msg}</div>
+        <div className="admin-message">
+          {msg}
+        </div>
 
         {allowed && (
-          <form className="admin-form" onSubmit={publish}>
+          <form onSubmit={publish} className="admin-form">
             <h2>Publish verified opportunity</h2>
 
             <div className="admin-grid">
-              {(
-                [
-                  ["title", "Opportunity title"],
-                  ["department", "Department / authority"],
-                  ["location", "Location"],
-                  ["posts", "Number of posts"],
-                  ["qualification", "Qualification"],
-                  ["last_date", "Last date"],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key}>
-                  {label}
-                  <input
-                    required={key !== "posts"}
-                    type={key === "last_date" ? "date" : "text"}
-                    value={form[key]}
-                    onChange={(e) => update(key, e.target.value)}
-                  />
-                </label>
-              ))}
+              <label>
+                Opportunity title
+                <input
+                  required
+                  value={form.title}
+                  onChange={(e) =>
+                    update("title", e.target.value)
+                  }
+                />
+              </label>
+
+              <label>
+                Department / authority
+                <input
+                  required
+                  value={form.department}
+                  onChange={(e) =>
+                    update("department", e.target.value)
+                  }
+                />
+              </label>
+
+              <label>
+                Location
+                <input
+                  value={form.location}
+                  onChange={(e) =>
+                    update("location", e.target.value)
+                  }
+                />
+              </label>
+
+              <label>
+                Number of posts
+                <input
+                  type="number"
+                  min="0"
+                  value={form.posts}
+                  onChange={(e) =>
+                    update("posts", e.target.value)
+                  }
+                />
+              </label>
+
+              <label>
+                Qualification
+                <input
+                  value={form.qualification}
+                  onChange={(e) =>
+                    update("qualification", e.target.value)
+                  }
+                />
+              </label>
+
+              <label>
+                Last date
+                <input
+                  type="date"
+                  value={form.last_date}
+                  onChange={(e) =>
+                    update("last_date", e.target.value)
+                  }
+                />
+              </label>
 
               <label>
                 Category
                 <select
                   value={form.category}
-                  onChange={(e) => update("category", e.target.value)}
+                  onChange={(e) =>
+                    update("category", e.target.value)
+                  }
                 >
                   {[
                     "Government Jobs",
@@ -288,7 +404,9 @@ export default function Admin() {
                     "Internships",
                     "Skill Programs",
                   ].map((item) => (
-                    <option key={item}>{item}</option>
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
                   ))}
                 </select>
               </label>
@@ -297,10 +415,14 @@ export default function Admin() {
                 Status
                 <select
                   value={form.status}
-                  onChange={(e) => update("status", e.target.value)}
+                  onChange={(e) =>
+                    update("status", e.target.value)
+                  }
                 >
                   {["Open", "Upcoming", "Closed"].map((item) => (
-                    <option key={item}>{item}</option>
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
                   ))}
                 </select>
               </label>
@@ -311,7 +433,9 @@ export default function Admin() {
                   required
                   type="url"
                   value={form.official_url}
-                  onChange={(e) => update("official_url", e.target.value)}
+                  onChange={(e) =>
+                    update("official_url", e.target.value)
+                  }
                 />
               </label>
 
@@ -320,7 +444,9 @@ export default function Admin() {
                 <input
                   type="url"
                   value={form.notification_url}
-                  onChange={(e) => update("notification_url", e.target.value)}
+                  onChange={(e) =>
+                    update("notification_url", e.target.value)
+                  }
                 />
               </label>
             </div>
@@ -331,14 +457,18 @@ export default function Admin() {
               onClick={extractPDF}
               disabled={extracting}
             >
-              {extracting ? "Reading PDF..." : "Extract PDF Details"}
+              {extracting
+                ? "Reading PDF..."
+                : "Extract PDF Details"}
             </button>
 
             <label>
               Description
               <textarea
                 value={form.description}
-                onChange={(e) => update("description", e.target.value)}
+                onChange={(e) =>
+                  update("description", e.target.value)
+                }
               />
             </label>
 
@@ -347,12 +477,14 @@ export default function Admin() {
               disabled={publishing}
               type="submit"
             >
-              {publishing ? "Publishing..." : "Publish Opportunity"}
+              {publishing
+                ? "Publishing..."
+                : "Publish Opportunity"}
             </button>
 
             <p className="admin-hint">
-              Verify all extracted details against the original official
-              notification before publishing.
+              Verify all extracted details against the original
+              official notification before publishing.
             </p>
           </form>
         )}
