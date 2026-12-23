@@ -52,6 +52,7 @@ export default function Admin() {
   const [user, setUser] = useState("");
   const [extracting, setExtracting] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
     async function checkAdmin() {
@@ -131,6 +132,29 @@ export default function Admin() {
       [key]: value,
     }));
   };
+
+  async function logout() {
+    if (!supabase) return;
+
+    setLoggingOut(true);
+    setMsg("Signing out...");
+
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      setMsg("Logout failed: " + error.message);
+      setLoggingOut(false);
+      return;
+    }
+
+    setAllowed(false);
+    setUser("");
+    setForm(initial);
+    setMsg("Successfully logged out. Please sign in again.");
+    setLoggingOut(false);
+
+    window.location.href = "/";
+  }
 
   async function extractPDF() {
     if (!form.notification_url) {
@@ -262,7 +286,11 @@ export default function Admin() {
         verified_at: new Date().toISOString().slice(0, 10),
       };
 
-      if (!record.title || !record.department || !record.official_url) {
+      if (
+        !record.title ||
+        !record.department ||
+        !record.official_url
+      ) {
         throw new Error(
           "Please fill in title, department and official URL."
         );
@@ -286,7 +314,9 @@ export default function Admin() {
       }
 
       if (!inserted) {
-        throw new Error("Database did not confirm the inserted listing.");
+        throw new Error(
+          "Database did not confirm the inserted listing."
+        );
       }
 
       setMsg(
@@ -312,7 +342,21 @@ export default function Admin() {
       <div className="admin-wrap">
         <div className="admin-header">
           <h1>Opportunity Admin</h1>
-          <p>{user}</p>
+
+          {user && (
+            <>
+              <p>{user}</p>
+
+              <button
+                type="button"
+                className="auth-submit"
+                onClick={logout}
+                disabled={loggingOut}
+              >
+                {loggingOut ? "Logging out..." : "Logout"}
+              </button>
+            </>
+          )}
         </div>
 
         <div className="admin-message">
