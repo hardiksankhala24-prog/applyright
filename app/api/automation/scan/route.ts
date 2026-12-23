@@ -66,7 +66,9 @@ const EXTRA_KEYWORDS = [
 const ALL_KEYWORDS = [
   ...KEYWORDS,
   ...EXTRA_KEYWORDS,
-].map((keyword) => keyword.normalize("NFC").toLowerCase());
+].map((keyword) =>
+  keyword.normalize("NFC").toLowerCase()
+);
 
 function absolute(
   href: string,
@@ -221,6 +223,30 @@ function extractCandidates(
   return Array.from(found.values());
 }
 
+// Get current date according to India Standard Time
+function getIndiaDate(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const year = parts.find(
+    (part) => part.type === "year"
+  )?.value;
+
+  const month = parts.find(
+    (part) => part.type === "month"
+  )?.value;
+
+  const day = parts.find(
+    (part) => part.type === "day"
+  )?.value;
+
+  return `${year}-${month}-${day}`;
+}
+
 export async function GET(req: Request) {
   const auth = req.headers.get("authorization");
 
@@ -274,6 +300,26 @@ export async function GET(req: Request) {
   }
 
   try {
+    // Automatically close expired opportunities
+    const today = getIndiaDate();
+
+    const { data: closedRows, error: closeError } =
+      await adminDb
+        .from("opportunities")
+        .update({ status: "Closed" })
+        .eq("status", "Open")
+        .lt("last_date", today)
+        .select("id");
+
+    if (closeError) {
+      throw new Error(
+        `Auto-close failed: ${closeError.message}`
+      );
+    }
+
+    const autoClosed = closedRows?.length ?? 0;
+
+    // Scan configured official sources
     const batchSize = 3;
 
     for (
@@ -362,8 +408,7 @@ export async function GET(req: Request) {
                     source_url: item.url,
                     notification_url: item.pdf,
                     status: "needs_review",
-                    detected_at:
-                      new Date().toISOString(),
+                    detected_at: new Date().toISOString(),
                   })
                 );
 
@@ -477,9 +522,10 @@ export async function GET(req: Request) {
         failed_sources: failedSources,
         links_found: linksFound,
         new_links: newLinks,
+        auto_closed_opportunities: autoClosed,
       },
       note:
-        "Detected links remain in the admin review queue; they are never auto-published.",
+        "Detected links remain in the admin review queue; they are never auto-published. Expired open opportunities are automatically closed.",
       report,
     });
   } catch (error) {
