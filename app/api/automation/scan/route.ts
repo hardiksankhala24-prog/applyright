@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { load } from "cheerio";
-import { SOURCES } from "@/lib/sources";
+import { SOURCES, KEYWORDS } from "@/lib/sources";
 import { adminDb } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -19,7 +19,59 @@ type Candidate = {
   pdf: string | null;
 };
 
-function absolute(href: string, base: string): string | null {
+const EXCLUDED_TERMS = [
+  "sitemap",
+  "policy",
+  "feedback",
+  "faq",
+  "helpdesk",
+  "help desk",
+  "skip to content",
+  "privacy",
+  "terms and conditions",
+  "contact us",
+  "about us",
+];
+
+const EXTRA_KEYWORDS = [
+  "recruitment notice",
+  "recruitment advertisement",
+  "application form",
+  "selection process",
+  "scholarship application",
+  "merit list",
+  "counselling",
+  "entrance examination",
+  "prospectus",
+  "apprenticeship",
+  "skill training",
+  "training programme",
+  "training program",
+  "भर्ती",
+  "विज्ञप्ति",
+  "विज्ञापन",
+  "रिक्त पद",
+  "रिक्तियां",
+  "छात्रवृत्ति",
+  "छात्रवृत्तियां",
+  "प्रवेश",
+  "प्रवेश प्रक्रिया",
+  "मेरिट सूची",
+  "कौशल विकास",
+  "प्रशिक्षण",
+  "इंटर्नशिप",
+  "अप्रेंटिस",
+];
+
+const ALL_KEYWORDS = [
+  ...KEYWORDS,
+  ...EXTRA_KEYWORDS,
+].map((keyword) => keyword.normalize("NFC").toLowerCase());
+
+function absolute(
+  href: string,
+  base: string
+): string | null {
   try {
     const url = new URL(href, base);
 
@@ -34,14 +86,20 @@ function absolute(href: string, base: string): string | null {
   }
 }
 
-function isOfficial(url: string, hosts: readonly string[]): boolean {
+function isOfficial(
+  url: string,
+  hosts: readonly string[]
+): boolean {
   try {
     const host = new URL(url).hostname.toLowerCase();
 
     return hosts.some((allowedHost) => {
       const allowed = allowedHost.toLowerCase();
 
-      return host === allowed || host.endsWith(`.${allowed}`);
+      return (
+        host === allowed ||
+        host.endsWith(`.${allowed}`)
+      );
     });
   } catch {
     return false;
@@ -49,73 +107,36 @@ function isOfficial(url: string, hosts: readonly string[]): boolean {
 }
 
 function cleanText(value: string): string {
-  return value.replace(/\s+/g, " ").trim().slice(0, 240);
+  return value
+    .normalize("NFC")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
 }
 
 function looksRelevant(...values: string[]): boolean {
-  // Only use the link's own label, attributes and URL.
-  // Parent/section text can contain unrelated words from the whole page.
-  const linkDetails = values.slice(0, 5).join(" ").toLowerCase();
+  const details = values
+    .join(" ")
+    .normalize("NFC")
+    .toLowerCase();
 
-  const excludedTerms = [
-    "sitemap",
-    "policy",
-    "feedback",
-    "faq",
-    "helpdesk",
-    "help desk",
-    "skip to content",
-    "privacy",
-    "terms and conditions",
-    "contact us",
-    "about us",
-    "information",
-  ];
-
-  if (excludedTerms.some((term) => linkDetails.includes(term))) {
+  if (
+    EXCLUDED_TERMS.some((term) =>
+      details.includes(term)
+    )
+  ) {
     return false;
   }
 
-  const opportunityTerms = [
-    "recruitment",
-    "recruitment notice",
-    "recruitment advertisement",
-    "vacancy",
-    "vacancies",
-    "advertisement",
-    "notification",
-    "apply online",
-    "online application",
-    "application form",
-    "selection process",
-    "scholarship",
-    "scholarships",
-    "post matric",
-    "pre matric",
-    "scholarship application",
-    "admission",
-    "admissions",
-    "internship",
-    "internships",
-    "skill development",
-    "भर्ती",
-    "विज्ञप्ति",
-    "विज्ञापन",
-    "रिक्त पद",
-    "रिक्तियां",
-    "छात्रवृत्ति",
-    "प्रवेश",
-    "इंटर्नशिप",
-  ];
-
-  // A PDF is not automatically relevant. Its visible name or URL
-  // must contain an opportunity-related term too.
-  return opportunityTerms.some((term) => linkDetails.includes(term));
+  return ALL_KEYWORDS.some((term) =>
+    details.includes(term)
+  );
 }
 
 function getPdfTitle(url: string): string {
   try {
-    const filename = new URL(url).pathname.split("/").pop() || "";
+    const filename =
+      new URL(url).pathname.split("/").pop() || "";
 
     return decodeURIComponent(filename)
       .replace(/\.pdf$/i, "")
@@ -123,7 +144,7 @@ function getPdfTitle(url: string): string {
       .trim()
       .slice(0, 240);
   } catch {
-    return "Official recruitment document";
+    return "Official opportunity document";
   }
 }
 
@@ -137,7 +158,11 @@ function extractCandidates(
 
   $("a[href]").each((_, element) => {
     const anchor = $(element);
-    const rawHref = String(anchor.attr("href") || "");
+
+    const rawHref = String(
+      anchor.attr("href") || ""
+    );
+
     const url = absolute(rawHref, baseUrl);
 
     if (!url || !isOfficial(url, allowedHosts)) {
@@ -182,7 +207,9 @@ function extractCandidates(
       anchorText ||
       titleAttribute ||
       ariaLabel ||
-      (isPdf ? getPdfTitle(url) : "Official recruitment notification");
+      (isPdf
+        ? getPdfTitle(url)
+        : "Official opportunity notification");
 
     found.set(url, {
       title,
@@ -212,7 +239,9 @@ export async function GET(req: Request) {
     !process.env.NEXT_PUBLIC_SUPABASE_URL
   ) {
     return NextResponse.json(
-      { error: "Missing server Supabase configuration" },
+      {
+        error: "Missing server Supabase configuration",
+      },
       { status: 500 }
     );
   }
@@ -220,22 +249,24 @@ export async function GET(req: Request) {
   const startedAt = new Date().toISOString();
   const report: SourceResult[] = [];
 
-  const { data: run, error: startError } = await adminDb
-    .from("scan_runs")
-    .insert({
-      started_at: startedAt,
-      status: "running",
-      total_sources: SOURCES.length,
-      report: [],
-    })
-    .select("id")
-    .single();
+  const { data: run, error: startError } =
+    await adminDb
+      .from("scan_runs")
+      .insert({
+        started_at: startedAt,
+        status: "running",
+        total_sources: SOURCES.length,
+        report: [],
+      })
+      .select("id")
+      .single();
 
   if (startError || !run) {
     return NextResponse.json(
       {
         error: `Could not start scan history: ${
-          startError?.message ?? "No scan record returned"
+          startError?.message ??
+          "No scan record returned"
         }`,
       },
       { status: 500 }
@@ -245,111 +276,149 @@ export async function GET(req: Request) {
   try {
     const batchSize = 3;
 
-    for (let i = 0; i < SOURCES.length; i += batchSize) {
-      const batch = SOURCES.slice(i, i + batchSize);
+    for (
+      let i = 0;
+      i < SOURCES.length;
+      i += batchSize
+    ) {
+      const batch = SOURCES.slice(
+        i,
+        i + batchSize
+      );
 
       const batchResults = await Promise.all(
-        batch.map(async (source): Promise<SourceResult> => {
-          const row: SourceResult = {
-            source: source.name,
-            scanned: 0,
-            discovered: 0,
-          };
+        batch.map(
+          async (source): Promise<SourceResult> => {
+            const row: SourceResult = {
+              source: source.name,
+              scanned: 0,
+              discovered: 0,
+            };
 
-          try {
-            const response = await fetch(source.url, {
-              headers: {
-                "User-Agent":
-                  "APPLYRIGHT-OpportunityMonitor/1.0 (public-page monitoring)",
-                Accept: "text/html,application/xhtml+xml",
-              },
-              signal: AbortSignal.timeout(20000),
-              cache: "no-store",
-            });
-
-            if (!response.ok) {
-              throw new Error(`Source returned HTTP ${response.status}`);
-            }
-
-            if (
-              response.url &&
-              !isOfficial(response.url, source.allowedHosts)
-            ) {
-              throw new Error(
-                "Source redirected outside its approved domain"
+            try {
+              const response = await fetch(
+                source.url,
+                {
+                  headers: {
+                    "User-Agent":
+                      "APPLYRIGHT-OpportunityMonitor/1.0 (public-page monitoring)",
+                    Accept:
+                      "text/html,application/xhtml+xml",
+                  },
+                  signal: AbortSignal.timeout(20000),
+                  cache: "no-store",
+                }
               );
-            }
 
-            const contentType =
-              response.headers.get("content-type") || "";
-
-            if (
-              contentType &&
-              !contentType.includes("text/html") &&
-              !contentType.includes("application/xhtml+xml")
-            ) {
-              throw new Error(
-                `Unsupported content type: ${contentType}`
-              );
-            }
-
-            const html = await response.text();
-
-            const candidates = extractCandidates(
-              html,
-              response.url || source.url,
-              source.allowedHosts
-            );
-
-            row.scanned = candidates.length;
-
-            if (candidates.length > 0) {
-              const rows = candidates.map((item) => ({
-                source_name: source.name,
-                title: item.title,
-                source_url: item.url,
-                notification_url: item.pdf,
-                status: "needs_review",
-                detected_at: new Date().toISOString(),
-              }));
-
-              const { data, error } = await adminDb
-                .from("discovered_items")
-                .upsert(rows, {
-                  onConflict: "source_url",
-                  ignoreDuplicates: true,
-                })
-                .select("id");
-
-              if (error) {
+              if (!response.ok) {
                 throw new Error(
-                  `Database save failed: ${error.message}`
+                  `Source returned HTTP ${response.status}`
                 );
               }
 
-              row.discovered = data?.length ?? 0;
-            }
-          } catch (error) {
-            const err = error as any;
-            row.error = [
-              err?.name,
-              err?.message,
-              err?.cause?.code,
-              err?.cause?.message
-            ].filter(Boolean).join(" | ");
-          }
+              if (
+                response.url &&
+                !isOfficial(
+                  response.url,
+                  source.allowedHosts
+                )
+              ) {
+                throw new Error(
+                  "Source redirected outside its approved domain"
+                );
+              }
 
-          return row;
-        })
+              const contentType =
+                response.headers.get("content-type") ||
+                "";
+
+              if (
+                contentType &&
+                !contentType.includes("text/html") &&
+                !contentType.includes(
+                  "application/xhtml+xml"
+                )
+              ) {
+                throw new Error(
+                  `Unsupported content type: ${contentType}`
+                );
+              }
+
+              const html = await response.text();
+
+              const candidates = extractCandidates(
+                html,
+                response.url || source.url,
+                source.allowedHosts
+              );
+
+              row.scanned = candidates.length;
+
+              if (candidates.length > 0) {
+                const rows = candidates.map(
+                  (item) => ({
+                    source_name: source.name,
+                    title: item.title,
+                    source_url: item.url,
+                    notification_url: item.pdf,
+                    status: "needs_review",
+                    detected_at:
+                      new Date().toISOString(),
+                  })
+                );
+
+                const { data, error } =
+                  await adminDb
+                    .from("discovered_items")
+                    .upsert(rows, {
+                      onConflict: "source_url",
+                      ignoreDuplicates: true,
+                    })
+                    .select("id");
+
+                if (error) {
+                  throw new Error(
+                    `Database save failed: ${error.message}`
+                  );
+                }
+
+                row.discovered =
+                  data?.length ?? 0;
+              }
+            } catch (error) {
+              const err = error as {
+                name?: string;
+                message?: string;
+                cause?: {
+                  code?: string;
+                  message?: string;
+                };
+              };
+
+              row.error = [
+                err.name,
+                err.message,
+                err.cause?.code,
+                err.cause?.message,
+              ]
+                .filter(Boolean)
+                .join(" | ");
+            }
+
+            return row;
+          }
+        )
       );
 
       report.push(...batchResults);
     }
+
     const successfulSources = report.filter(
       (item) => !item.error
     ).length;
 
-    const failedSources = report.length - successfulSources;
+    const failedSources =
+      report.length - successfulSources;
 
     const linksFound = report.reduce(
       (total, item) => total + item.scanned,
@@ -370,25 +439,27 @@ export async function GET(req: Request) {
 
     const finishedAt = new Date().toISOString();
 
-    const { error: finishError } = await adminDb
-      .from("scan_runs")
-      .update({
-        finished_at: finishedAt,
-        status,
-        total_sources: report.length,
-        successful_sources: successfulSources,
-        failed_sources: failedSources,
-        links_found: linksFound,
-        new_links: newLinks,
-        report,
-      })
-      .eq("id", run.id);
+    const { error: finishError } =
+      await adminDb
+        .from("scan_runs")
+        .update({
+          finished_at: finishedAt,
+          status,
+          total_sources: report.length,
+          successful_sources: successfulSources,
+          failed_sources: failedSources,
+          links_found: linksFound,
+          new_links: newLinks,
+          report,
+        })
+        .eq("id", run.id);
 
     if (finishError) {
       return NextResponse.json(
         {
           ok: false,
-          error: `Scan finished, but history update failed: ${finishError.message}`,
+          error:
+            `Scan finished, but history update failed: ${finishError.message}`,
           scanned_at: finishedAt,
           report,
         },
@@ -448,5 +519,3 @@ export async function GET(req: Request) {
     );
   }
 }
-
-
