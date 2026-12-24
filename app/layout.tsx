@@ -37,6 +37,12 @@ export const metadata: Metadata = {
     siteName: "ApplyRight Rajasthan",
     locale: "en_IN",
     type: "website",
+    images: [
+      {
+        url: "/og-image.png",
+        alt: "ApplyRight Rajasthan - Your Next Opportunity",
+      },
+    ],
   },
 
   twitter: {
@@ -44,6 +50,7 @@ export const metadata: Metadata = {
     title: "ApplyRight Rajasthan",
     description:
       "Government vacancies, scholarships, admissions and career updates — organised in one trusted place.",
+    images: ["/og-image.png"],
   },
 
   robots: {
