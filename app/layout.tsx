@@ -5,12 +5,12 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://applyright.vercel.app"),
 
   title: {
-    default: "ApplyRight Rajasthan | Government Jobs, Scholarships & Admissions",
+    default: "ApplyRight Rajasthan | Jobs, Scholarships & Admissions",
     template: "%s | ApplyRight Rajasthan",
   },
 
   description:
-    "Find Rajasthan government jobs, recruitment notifications, scholarships, college admissions, internships and skill development opportunities in one trusted place.",
+    "Explore Rajasthan government jobs, scholarships, admissions, internships and career opportunities in one trusted place.",
 
   applicationName: "ApplyRight Rajasthan",
 
@@ -32,14 +32,16 @@ export const metadata: Metadata = {
   openGraph: {
     title: "ApplyRight Rajasthan | Your Next Opportunity",
     description:
-      "Discover Rajasthan government vacancies, scholarships, admissions and career opportunities.",
+      "Discover Rajasthan jobs, scholarships, admissions and career opportunities.",
     url: "https://applyright.vercel.app",
     siteName: "ApplyRight Rajasthan",
     locale: "en_IN",
     type: "website",
     images: [
       {
-        url: "/og-image.png",
+        url: "/og-image.jpg",
+        width: 1200,
+        height: 630,
         alt: "ApplyRight Rajasthan - Your Next Opportunity",
       },
     ],
@@ -49,8 +51,8 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "ApplyRight Rajasthan",
     description:
-      "Government vacancies, scholarships, admissions and career updates — organised in one trusted place.",
-    images: ["/og-image.png"],
+      "Rajasthan jobs, scholarships, admissions and career updates.",
+    images: ["/og-image.jpg"],
   },
 
   robots: {
