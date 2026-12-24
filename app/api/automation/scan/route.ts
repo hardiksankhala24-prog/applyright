@@ -10,6 +10,7 @@ type SourceResult = {
   source: string;
   scanned: number;
   discovered: number;
+  attempts?: number;
   error?: string;
 };
 
@@ -18,6 +19,10 @@ type Candidate = {
   url: string;
   pdf: string | null;
 };
+
+const REQUEST_TIMEOUT_MS = 6500;
+const MAX_ATTEMPTS = 2;
+const BATCH_SIZE = 3;
 
 const EXCLUDED_TERMS = [
   "sitemap",
@@ -70,6 +75,14 @@ const ALL_KEYWORDS = [
   keyword.normalize("NFC").toLowerCase()
 );
 
+const RETRYABLE_STATUSES = new Set<number>([
+  429,
+  500,
+  502,
+  503,
+  504,
+]);
+
 function absolute(
   href: string,
   base: string
@@ -77,7 +90,10 @@ function absolute(
   try {
     const url = new URL(href, base);
 
-    if (!["http:", "https:"].includes(url.protocol)) {
+    if (
+      url.protocol !== "http:" &&
+      url.protocol !== "https:"
+    ) {
       return null;
     }
 
@@ -223,7 +239,6 @@ function extractCandidates(
   return Array.from(found.values());
 }
 
-// Get current date according to India Standard Time
 function getIndiaDate(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
@@ -245,6 +260,208 @@ function getIndiaDate(): string {
   )?.value;
 
   return `${year}-${month}-${day}`;
+}
+
+function getErrorMessage(error: unknown): string {
+  const err = error as {
+    name?: string;
+    message?: string;
+    cause?: {
+      code?: string;
+      message?: string;
+    };
+  };
+
+  return [
+    err.name,
+    err.message,
+    err.cause?.code,
+    err.cause?.message,
+  ]
+    .filter(Boolean)
+    .join(" | ") || "Unknown error";
+}
+
+function isRetryable(error: unknown): boolean {
+  const message = getErrorMessage(error).toLowerCase();
+
+  if (
+    message.includes("certificate") ||
+    message.includes("cert_") ||
+    message.includes("ssl") ||
+    message.includes("tls") ||
+    message.includes("legacy renegotiation")
+  ) {
+    return false;
+  }
+
+  return (
+    message.includes("timeout") ||
+    message.includes("fetch failed") ||
+    message.includes("network") ||
+    message.includes("socket") ||
+    message.includes("econnreset") ||
+    message.includes("econnrefused") ||
+    message.includes("enotfound")
+  );
+}
+
+async function fetchSource(
+  source: (typeof SOURCES)[number]
+): Promise<{
+  response: Response;
+  attempts: number;
+}> {
+  let lastError: unknown = new Error(
+    "Source request failed"
+  );
+
+  for (
+    let attempt = 1;
+    attempt <= MAX_ATTEMPTS;
+    attempt++
+  ) {
+    try {
+      const response = await fetch(source.url, {
+        headers: {
+          "User-Agent":
+            "APPLYRIGHT-OpportunityMonitor/1.0",
+          Accept:
+            "text/html,application/xhtml+xml",
+        },
+        signal: AbortSignal.timeout(
+          REQUEST_TIMEOUT_MS
+        ),
+        cache: "no-store",
+        redirect: "follow",
+      });
+
+      if (!response.ok) {
+        const error = new Error(
+          `HTTP ${response.status}`
+        );
+
+        if (
+          attempt < MAX_ATTEMPTS &&
+          RETRYABLE_STATUSES.has(response.status)
+        ) {
+          lastError = error;
+
+          await response.body?.cancel();
+
+          await new Promise((resolve) =>
+            setTimeout(resolve, 600)
+          );
+
+          continue;
+        }
+
+        throw error;
+      }
+
+      return {
+        response,
+        attempts: attempt,
+      };
+    } catch (error) {
+      lastError = error;
+
+      if (
+        attempt >= MAX_ATTEMPTS ||
+        !isRetryable(error)
+      ) {
+        throw error;
+      }
+
+      await new Promise((resolve) =>
+        setTimeout(resolve, 600)
+      );
+    }
+  }
+
+  throw lastError;
+}
+
+async function scanSource(
+  source: (typeof SOURCES)[number]
+): Promise<SourceResult> {
+  const row: SourceResult = {
+    source: source.name,
+    scanned: 0,
+    discovered: 0,
+    attempts: 0,
+  };
+
+  try {
+    const result = await fetchSource(source);
+
+    row.attempts = result.attempts;
+
+    const response = result.response;
+
+    if (
+      response.url &&
+      !isOfficial(response.url, source.allowedHosts)
+    ) {
+      throw new Error(
+        "Source redirected outside its approved domain"
+      );
+    }
+
+    const contentType =
+      response.headers.get("content-type") || "";
+
+    if (
+      contentType &&
+      !contentType.includes("text/html") &&
+      !contentType.includes("application/xhtml+xml")
+    ) {
+      throw new Error(
+        `Unsupported content type: ${contentType}`
+      );
+    }
+
+    const html = await response.text();
+
+    const candidates = extractCandidates(
+      html,
+      response.url || source.url,
+      source.allowedHosts
+    );
+
+    row.scanned = candidates.length;
+
+    if (candidates.length > 0) {
+      const rows = candidates.map((item) => ({
+        source_name: source.name,
+        title: item.title,
+        source_url: item.url,
+        notification_url: item.pdf,
+        status: "needs_review",
+        detected_at: new Date().toISOString(),
+      }));
+
+      const { data, error } = await adminDb
+        .from("discovered_items")
+        .upsert(rows, {
+          onConflict: "source_url",
+          ignoreDuplicates: true,
+        })
+        .select("id");
+
+      if (error) {
+        throw new Error(
+          `Database save failed: ${error.message}`
+        );
+      }
+
+      row.discovered = data?.length ?? 0;
+    }
+  } catch (error) {
+    row.error = getErrorMessage(error);
+  }
+
+  return row;
 }
 
 export async function GET(req: Request) {
@@ -299,160 +516,42 @@ export async function GET(req: Request) {
     );
   }
 
+  let autoClosed = 0;
+  let autoCloseError: string | undefined;
+
   try {
-    // Automatically close expired opportunities
+    // Automatically close expired open opportunities.
     const today = getIndiaDate();
 
-    const { data: closedRows, error: closeError } =
-      await adminDb
-        .from("opportunities")
-        .update({ status: "Closed" })
-        .eq("status", "Open")
-        .lt("last_date", today)
-        .select("id");
+    const {
+      data: closedRows,
+      error: closeError,
+    } = await adminDb
+      .from("opportunities")
+      .update({ status: "Closed" })
+      .eq("status", "Open")
+      .lt("last_date", today)
+      .select("id");
 
     if (closeError) {
-      throw new Error(
-        `Auto-close failed: ${closeError.message}`
-      );
+      autoCloseError = closeError.message;
+    } else {
+      autoClosed = closedRows?.length ?? 0;
     }
 
-    const autoClosed = closedRows?.length ?? 0;
-
-    // Scan configured official sources
-    const batchSize = 3;
-
+    // Scan official public sources in batches.
     for (
       let i = 0;
       i < SOURCES.length;
-      i += batchSize
+      i += BATCH_SIZE
     ) {
       const batch = SOURCES.slice(
         i,
-        i + batchSize
+        i + BATCH_SIZE
       );
 
       const batchResults = await Promise.all(
-        batch.map(
-          async (source): Promise<SourceResult> => {
-            const row: SourceResult = {
-              source: source.name,
-              scanned: 0,
-              discovered: 0,
-            };
-
-            try {
-              const response = await fetch(
-                source.url,
-                {
-                  headers: {
-                    "User-Agent":
-                      "APPLYRIGHT-OpportunityMonitor/1.0 (public-page monitoring)",
-                    Accept:
-                      "text/html,application/xhtml+xml",
-                  },
-                  signal: AbortSignal.timeout(20000),
-                  cache: "no-store",
-                }
-              );
-
-              if (!response.ok) {
-                throw new Error(
-                  `Source returned HTTP ${response.status}`
-                );
-              }
-
-              if (
-                response.url &&
-                !isOfficial(
-                  response.url,
-                  source.allowedHosts
-                )
-              ) {
-                throw new Error(
-                  "Source redirected outside its approved domain"
-                );
-              }
-
-              const contentType =
-                response.headers.get("content-type") ||
-                "";
-
-              if (
-                contentType &&
-                !contentType.includes("text/html") &&
-                !contentType.includes(
-                  "application/xhtml+xml"
-                )
-              ) {
-                throw new Error(
-                  `Unsupported content type: ${contentType}`
-                );
-              }
-
-              const html = await response.text();
-
-              const candidates = extractCandidates(
-                html,
-                response.url || source.url,
-                source.allowedHosts
-              );
-
-              row.scanned = candidates.length;
-
-              if (candidates.length > 0) {
-                const rows = candidates.map(
-                  (item) => ({
-                    source_name: source.name,
-                    title: item.title,
-                    source_url: item.url,
-                    notification_url: item.pdf,
-                    status: "needs_review",
-                    detected_at: new Date().toISOString(),
-                  })
-                );
-
-                const { data, error } =
-                  await adminDb
-                    .from("discovered_items")
-                    .upsert(rows, {
-                      onConflict: "source_url",
-                      ignoreDuplicates: true,
-                    })
-                    .select("id");
-
-                if (error) {
-                  throw new Error(
-                    `Database save failed: ${error.message}`
-                  );
-                }
-
-                row.discovered =
-                  data?.length ?? 0;
-              }
-            } catch (error) {
-              const err = error as {
-                name?: string;
-                message?: string;
-                cause?: {
-                  code?: string;
-                  message?: string;
-                };
-              };
-
-              row.error = [
-                err.name,
-                err.message,
-                err.cause?.code,
-                err.cause?.message,
-              ]
-                .filter(Boolean)
-                .join(" | ");
-            }
-
-            return row;
-          }
-        )
+        batch.map((source) => scanSource(source))
       );
 
       report.push(...batchResults);
@@ -484,27 +583,26 @@ export async function GET(req: Request) {
 
     const finishedAt = new Date().toISOString();
 
-    const { error: finishError } =
-      await adminDb
-        .from("scan_runs")
-        .update({
-          finished_at: finishedAt,
-          status,
-          total_sources: report.length,
-          successful_sources: successfulSources,
-          failed_sources: failedSources,
-          links_found: linksFound,
-          new_links: newLinks,
-          report,
-        })
-        .eq("id", run.id);
+    const finishResult = await adminDb
+      .from("scan_runs")
+      .update({
+        finished_at: finishedAt,
+        status,
+        total_sources: report.length,
+        successful_sources: successfulSources,
+        failed_sources: failedSources,
+        links_found: linksFound,
+        new_links: newLinks,
+        report,
+      })
+      .eq("id", run.id);
 
-    if (finishError) {
+    if (finishResult.error) {
       return NextResponse.json(
         {
           ok: false,
           error:
-            `Scan finished, but history update failed: ${finishError.message}`,
+            `Scan finished, but history update failed: ${finishResult.error.message}`,
           scanned_at: finishedAt,
           report,
         },
@@ -523,20 +621,17 @@ export async function GET(req: Request) {
         links_found: linksFound,
         new_links: newLinks,
         auto_closed_opportunities: autoClosed,
+        auto_close_error: autoCloseError ?? null,
       },
       note:
-        "Detected links remain in the admin review queue; they are never auto-published. Expired open opportunities are automatically closed.",
+        "Detected links remain in the admin review queue and are never auto-published. Expired open opportunities are automatically closed when database permissions allow.",
       report,
     });
   } catch (error) {
     const finishedAt = new Date().toISOString();
+    const message = getErrorMessage(error);
 
-    const message =
-      error instanceof Error
-        ? error.message
-        : "Unknown scanner error";
-
-    await adminDb
+    const failureResult = await adminDb
       .from("scan_runs")
       .update({
         finished_at: finishedAt,
@@ -553,6 +648,13 @@ export async function GET(req: Request) {
         ],
       })
       .eq("id", run.id);
+
+    if (failureResult.error) {
+      console.error(
+        "Could not save failed scan history:",
+        failureResult.error.message
+      );
+    }
 
     return NextResponse.json(
       {
