@@ -2,19 +2,78 @@ import { NextResponse } from "next/server";
 import pdf from "pdf-parse/lib/pdf-parse.js";
 import https from "node:https";
 import { constants } from "node:crypto";
+import { adminDb } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+export const preferredRegion = "bom1";
 
 const MAX_PDF_SIZE = 10 * 1024 * 1024;
+const PDF_TIMEOUT_MS = 20000;
 
 function isAllowedHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
+  return host === "rajasthan.gov.in" || host.endsWith(".rajasthan.gov.in");
+}
 
-  return (
-    host === "rajasthan.gov.in" ||
-    host.endsWith(".rajasthan.gov.in")
-  );
+async function verifyAdmin(
+  request: Request
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  if (
+    !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    !process.env.SUPABASE_SERVICE_ROLE_KEY
+  ) {
+    return {
+      ok: false,
+      status: 500,
+      error: "Missing server Supabase configuration.",
+    };
+  }
+
+  const authHeader = request.headers.get("authorization") || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Administrator sign-in required.",
+    };
+  }
+
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Administrator sign-in required.",
+    };
+  }
+
+  const { data: userData, error: userError } =
+    await adminDb.auth.getUser(token);
+
+  if (userError || !userData.user) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Invalid or expired session. Please sign in again.",
+    };
+  }
+
+  const { data: profile, error: profileError } = await adminDb
+    .from("profiles")
+    .select("role")
+    .eq("id", userData.user.id)
+    .single();
+
+  if (profileError || profile?.role !== "admin") {
+    return {
+      ok: false,
+      status: 403,
+      error: "Administrator access required.",
+    };
+  }
+
+  return { ok: true };
 }
 
 function downloadPdf(url: string, redirects = 0): Promise<Buffer> {
@@ -24,12 +83,15 @@ function downloadPdf(url: string, redirects = 0): Promise<Buffer> {
       return;
     }
 
-    const parsed = new URL(url);
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      reject(new Error("Invalid PDF URL."));
+      return;
+    }
 
-    if (
-      parsed.protocol !== "https:" ||
-      !isAllowedHost(parsed.hostname)
-    ) {
+    if (parsed.protocol !== "https:" || !isAllowedHost(parsed.hostname)) {
       reject(new Error("PDF URL is not an approved government domain."));
       return;
     }
@@ -37,6 +99,27 @@ function downloadPdf(url: string, redirects = 0): Promise<Buffer> {
     const agent = new https.Agent({
       secureOptions: constants.SSL_OP_LEGACY_SERVER_CONNECT,
     });
+
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(hardTimer);
+      agent.destroy();
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const succeed = (buf: Buffer) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(buf);
+    };
 
     const request = https.get(
       parsed,
@@ -46,95 +129,126 @@ function downloadPdf(url: string, redirects = 0): Promise<Buffer> {
           "User-Agent": "Mozilla/5.0 ApplyRight Rajasthan",
           Accept: "application/pdf",
         },
-        timeout: 20000,
+        timeout: PDF_TIMEOUT_MS,
       },
       (response) => {
         const status = response.statusCode || 0;
 
         if ([301, 302, 303, 307, 308].includes(status)) {
           const location = response.headers.location;
-          response.destroy();
-          agent.destroy();
+          response.resume();
+          cleanup();
 
           if (!location) {
-            reject(new Error("Invalid PDF redirect."));
+            fail(new Error("Invalid PDF redirect."));
             return;
           }
 
-          const nextUrl = new URL(location, parsed).toString();
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(location, parsed).toString();
+          } catch {
+            fail(new Error("Invalid PDF redirect URL."));
+            return;
+          }
 
+          settled = true;
           downloadPdf(nextUrl, redirects + 1)
             .then(resolve)
             .catch(reject);
-
           return;
         }
 
         if (status !== 200) {
-          response.destroy();
-          agent.destroy();
-          reject(new Error(`PDF server returned HTTP ${status}.`));
+          response.resume();
+          fail(new Error(`PDF server returned HTTP ${status}.`));
           return;
         }
 
         const contentType = response.headers["content-type"] || "";
-
         if (!contentType.toLowerCase().includes("pdf")) {
-          response.destroy();
-          agent.destroy();
-          reject(new Error("The link does not appear to be a PDF."));
+          response.resume();
+          fail(new Error("The link does not appear to be a PDF."));
           return;
         }
 
         const chunks: Buffer[] = [];
         let size = 0;
 
-        response.on("data", (chunk: Buffer) => {
-          size += chunk.length;
+        response.on("data", (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          size += buf.length;
 
           if (size > MAX_PDF_SIZE) {
-            response.destroy(new Error("PDF exceeds 10 MB."));
+            response.destroy();
+            fail(new Error("PDF exceeds 10 MB."));
             return;
           }
 
-          chunks.push(chunk);
+          chunks.push(buf);
         });
 
         response.on("end", () => {
-          agent.destroy();
-          resolve(Buffer.concat(chunks));
+          succeed(Buffer.concat(chunks));
         });
 
         response.on("error", (error) => {
-          agent.destroy();
-          reject(error);
+          fail(error);
         });
       }
     );
+
+    const hardTimer = setTimeout(() => {
+      request.destroy(new Error("PDF download timed out."));
+    }, PDF_TIMEOUT_MS);
 
     request.on("timeout", () => {
       request.destroy(new Error("PDF download timed out."));
     });
 
     request.on("error", (error) => {
-      agent.destroy();
-      reject(error);
+      fail(error);
     });
   });
 }
 
 export async function POST(request: Request) {
   try {
-    const { url } = await request.json();
+    const auth = await verifyAdmin(request);
+    if (!auth.ok) {
+      return NextResponse.json(
+        { error: auth.error },
+        { status: auth.status }
+      );
+    }
 
-    if (!url || typeof url !== "string") {
+    let body: { url?: unknown };
+    try {
+      body = (await request.json()) as { url?: unknown };
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid request body." },
+        { status: 400 }
+      );
+    }
+
+    const url = typeof body.url === "string" ? body.url.trim() : "";
+    if (!url) {
       return NextResponse.json(
         { error: "PDF URL is required." },
         { status: 400 }
       );
     }
 
-    const parsedUrl = new URL(url);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid PDF URL format." },
+        { status: 400 }
+      );
+    }
 
     if (
       parsedUrl.protocol !== "https:" ||
@@ -146,7 +260,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const buffer = await downloadPdf(url);
+    const buffer = await downloadPdf(parsedUrl.toString());
 
     if (buffer.length === 0) {
       throw new Error("Downloaded PDF is empty.");
@@ -173,9 +287,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          error instanceof Error
-            ? error.message
-            : "PDF extraction failed.",
+          error instanceof Error ? error.message : "PDF extraction failed.",
       },
       { status: 500 }
     );
