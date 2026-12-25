@@ -1,11 +1,16 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
 import { constants } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { load } from "cheerio";
 import { createClient } from "@supabase/supabase-js";
+
+const execFileAsync = promisify(execFile);
 
 function loadEnvFile(filePath) {
   if (!fs.existsSync(filePath)) return;
@@ -172,7 +177,8 @@ const EXCLUDED_TERMS = [
 ];
 
 const CONFIG = {
-  timeoutMs: 25000,
+  timeoutMs: 20000,
+  browserTimeoutMs: 30000,
   maxAttempts: 2,
   batchSize: 3,
   retryDelayMs: 1200,
@@ -198,6 +204,26 @@ class ErrorPageError extends Error {
   }
 }
 
+function findBrowserPath() {
+  const candidates = [
+    process.env.APPLYRIGHT_BROWSER_PATH,
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Google\\Chrome\\Application\\chrome.exe")
+      : "",
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Microsoft\\Edge\\Application\\msedge.exe")
+      : "",
+  ].filter(Boolean);
+
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+const BROWSER_PATH = findBrowserPath();
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -221,6 +247,8 @@ function classifyError(error, httpStatus) {
     msg.includes("aborterror") ||
     msg.includes("aborted") ||
     msg.includes("timed out") ||
+    msg.includes("timedout") ||
+    msg.includes("etimedout") ||
     msg.includes("timeout")
   ) {
     return "timeout";
@@ -336,6 +364,18 @@ function detectErrorPage(html, contentType) {
   const bodyText = cleanText(bodyClone.text());
   const bodyLower = bodyText.toLowerCase();
 
+  if (
+    bodyLower.includes("the requested url was rejected") ||
+    bodyLower.includes("this page can't be displayed") ||
+    bodyLower.includes("the incident id is:") ||
+    (bodyLower.includes("request rejected") && bodyLower.includes("support id"))
+  ) {
+    return new ErrorPageError(
+      `WAF rejected request: ${bodyText.slice(0, 140)}`,
+      "waf_blocked"
+    );
+  }
+
   const badTitles = new Set([
     "error",
     "server error",
@@ -348,17 +388,9 @@ function detectErrorPage(html, contentType) {
     "runtime error",
     "application error",
     "bad gateway",
+    "this site can’t be reached",
+    "this site can't be reached",
   ]);
-
-  if (
-    bodyLower.includes("the requested url was rejected") ||
-    (bodyLower.includes("request rejected") && bodyLower.includes("support id"))
-  ) {
-    return new ErrorPageError(
-      `Firewall/WAF rejected request: ${bodyText.slice(0, 140)}`,
-      "waf_blocked"
-    );
-  }
 
   if (badTitles.has(title) || /\b(?:500|502|503|403)\b/.test(title)) {
     return new ErrorPageError(
@@ -417,7 +449,6 @@ function extractCandidates(html, baseUrl, allowedHosts) {
     found.set(url, { title, url, pdf: isPdf ? url : null });
   });
 
-  // Also capture official PDF URLs embedded in inline scripts or attributes
   const absPdfRe = /https?:\/\/[^\s"'<>\\]+?\.pdf(?:\?[^\s"'<>\\]*)?/gi;
   const relPdfRe = /\/[a-zA-Z0-9/_\-.%]+?\.pdf(?:\?[^\s"'<>\\]*)?/gi;
 
@@ -539,9 +570,7 @@ function requestHtmlOnce(
       Connection: "close",
     };
 
-    if (referer) {
-      headers.Referer = referer;
-    }
+    if (referer) headers.Referer = referer;
     if (cookieJar.size > 0) {
       headers.Cookie = Array.from(cookieJar.entries())
         .map(([k, v]) => `${k}=${v}`)
@@ -685,6 +714,63 @@ async function fetchSource(source, onAttempt) {
   throw lastError;
 }
 
+async function fetchViaBrowser(source) {
+  if (!BROWSER_PATH) {
+    throw new Error("No local Edge/Chrome browser found for fallback");
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "applyright-browser-"));
+  try {
+    const args = [
+      "--headless=new",
+      "--dump-dom",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-blink-features=AutomationControlled",
+      "--virtual-time-budget=9000",
+      `--user-data-dir=${tmpDir}`,
+      source.url,
+    ];
+
+    const { stdout } = await execFileAsync(BROWSER_PATH, args, {
+      timeout: CONFIG.browserTimeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+      windowsHide: true,
+    });
+
+    const html = String(stdout || "");
+    if (!html.trim() || html.length < 100) {
+      throw new Error("Browser returned an empty DOM");
+    }
+
+    const pageErr = detectErrorPage(html, "text/html");
+    if (pageErr) {
+      throw pageErr;
+    }
+
+    return {
+      html,
+      finalUrl: source.url,
+      httpStatus: 200,
+      viaBrowser: true,
+    };
+  } catch (error) {
+    if (error?.killed || error?.signal === "SIGTERM") {
+      throw new Error(`Browser fetch timed out after ${CONFIG.browserTimeoutMs}ms`);
+    }
+    throw error;
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore Windows temp file lock cleanup races
+    }
+  }
+}
+
 async function saveDiscoveries(candidates, sourceName) {
   if (candidates.length === 0) return 0;
 
@@ -738,23 +824,63 @@ async function scanSource(source) {
 
   console.log(`Scanning: ${source.name}...`);
 
+  let fetched = null;
+  let primaryError = null;
+
   try {
-    const fetched = await fetchSource(source, (attempt, status) => {
+    fetched = await fetchSource(source, (attempt, status) => {
       result.attempts = attempt;
       if (typeof status === "number") result.http_status = status;
     });
     result.http_status = fetched.httpStatus;
+  } catch (error) {
+    primaryError = error;
+    if (error instanceof HttpStatusError) result.http_status = error.statusCode;
+  }
 
-    const candidates = extractCandidates(
-      fetched.html,
-      fetched.finalUrl,
-      source.allowedHosts
-    );
+  let candidates = fetched
+    ? extractCandidates(fetched.html, fetched.finalUrl, source.allowedHosts)
+    : [];
+
+  // Fallback to local Edge/Chrome if HTTP failed (WAF/500/TLS) or returned 0 links (JS-rendered)
+  const shouldTryBrowser =
+    BROWSER_PATH &&
+    ((primaryError && classifyError(primaryError, result.http_status) !== "timeout") ||
+      (fetched && candidates.length === 0));
+
+  if (shouldTryBrowser) {
+    try {
+      result.attempts += 1;
+      const browserFetched = await fetchViaBrowser(source);
+      const browserCandidates = extractCandidates(
+        browserFetched.html,
+        browserFetched.finalUrl,
+        source.allowedHosts
+      );
+      if (!fetched || browserCandidates.length >= candidates.length) {
+        fetched = browserFetched;
+        candidates = browserCandidates;
+        primaryError = null;
+        result.http_status = 200;
+      }
+    } catch (browserError) {
+      if (!fetched) {
+        primaryError = browserError;
+      }
+    }
+  }
+
+  try {
+    if (!fetched && primaryError) {
+      throw primaryError;
+    }
+
     result.scanned = candidates.length;
     result.discovered = await saveDiscoveries(candidates, source.name);
 
+    const mode = fetched?.viaBrowser ? "browser" : "http";
     console.log(
-      `  OK: ${source.name} | HTTP ${result.http_status} | ${result.scanned} links, ${result.discovered} new (${Date.now() - started}ms)`
+      `  OK [${mode}]: ${source.name} | HTTP ${result.http_status} | ${result.scanned} links, ${result.discovered} new (${Date.now() - started}ms)`
     );
   } catch (error) {
     if (error instanceof HttpStatusError) result.http_status = error.statusCode;
@@ -782,7 +908,8 @@ async function closeExpiredOpportunities() {
 }
 
 async function main() {
-  console.log("=== ApplyRight Rajasthan Local Scanner ===\n");
+  console.log("=== ApplyRight Rajasthan Local Scanner ===");
+  console.log(`Browser fallback: ${BROWSER_PATH || "not found"}\n`);
   const startedAt = new Date().toISOString();
 
   const { data: run, error: startError } = await adminDb

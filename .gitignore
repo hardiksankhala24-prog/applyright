@@ -16,3 +16,4 @@ scanner-debug.txt
 task-test.txt
 tsconfig.tsbuildinfo
 scripts/local-scan.log
+scripts/run-local-scan.cmd
