@@ -8,3 +8,11 @@ dist/
 *.log
 *.pem
 .DS_Store
+.vercel
+.env*
+*.zip
+*.backup
+scanner-debug.txt
+task-test.txt
+tsconfig.tsbuildinfo
+scripts/local-scan.log

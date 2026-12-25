@@ -37,12 +37,7 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!supabaseUrl || !serviceRoleKey) {
-  console.error(
-    "\nERROR: .env.local mein NEXT_PUBLIC_SUPABASE_URL ya SUPABASE_SERVICE_ROLE_KEY missing hai."
-  );
-  console.error(
-    "Apne project folder ki .env.local file mein ye dono keys check karein.\n"
-  );
+  console.error("ERROR: Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in .env.local");
   process.exit(1);
 }
 
@@ -143,24 +138,22 @@ const ALL_KEYWORDS = Array.from(
       "training programme",
       "training program",
       "placement",
-      "भर्ती",
-      "विज्ञप्ति",
-      "विज्ञापन",
-      "आवेदन",
-      "पदों",
-      "रिक्त पद",
-      "रिक्तियां",
-      "छात्रवृत्ति",
-      "छात्रवृत्तियां",
-      "योजना",
-      "विद्यार्थी",
-      "प्रवेश",
-      "प्रवेश प्रक्रिया",
-      "मेरिट सूची",
-      "कौशल विकास",
-      "प्रशिक्षण",
-      "इंटर्नशिप",
-      "अप्रेंटिस",
+      "\u092D\u0930\u094D\u0924\u0940",
+      "\u0935\u093F\u091C\u094D\u091E\u092A\u094D\u0924\u093F",
+      "\u0935\u093F\u091C\u094D\u091E\u093E\u092A\u0928",
+      "\u0906\u0935\u0947\u0926\u0928",
+      "\u092A\u0926\u094B\u0902",
+      "\u0930\u093F\u0915\u094D\u0924 \u092A\u0926",
+      "\u0930\u093F\u0915\u094D\u0924\u093F\u092F\u093E\u0902",
+      "\u091B\u093E\u0924\u094D\u0930\u0935\u0943\u0924\u094D\u0924\u093F",
+      "\u092F\u094B\u091C\u0928\u093E",
+      "\u0935\u093F\u0926\u094D\u092F\u093E\u0930\u094D\u0925\u0940",
+      "\u092A\u094D\u0930\u0935\u0947\u0936",
+      "\u092E\u0947\u0930\u093F\u091F \u0938\u0942\u091A\u0940",
+      "\u0915\u094C\u0936\u0932 \u0935\u093F\u0915\u093E\u0938",
+      "\u092A\u094D\u0930\u0936\u093F\u0915\u094D\u0937\u0923",
+      "\u0907\u0902\u091F\u0930\u094D\u0928\u0936\u093F\u092A",
+      "\u0905\u092A\u094D\u0930\u0947\u0902\u091F\u093F\u0938",
     ].map((item) => item.normalize("NFC").toLowerCase())
   )
 );
@@ -184,7 +177,7 @@ const CONFIG = {
   batchSize: 3,
   retryDelayMs: 1200,
   maxHtmlSize: 5_000_000,
-  maxRedirects: 5,
+  maxRedirects: 6,
 };
 
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -197,31 +190,33 @@ class HttpStatusError extends Error {
   }
 }
 
+class ErrorPageError extends Error {
+  constructor(message, code = "error_page") {
+    super(message);
+    this.name = "ErrorPageError";
+    this.errorType = code;
+  }
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function getErrorMessage(error) {
   return (
-    [
-      error?.name,
-      error?.message,
-      error?.code,
-      error?.cause?.code,
-      error?.cause?.message,
-    ]
+    [error?.name, error?.message, error?.code, error?.cause?.code, error?.cause?.message]
       .filter(Boolean)
       .join(" | ") || "Unknown error"
   );
 }
 
 function classifyError(error, httpStatus) {
+  if (error instanceof ErrorPageError) return error.errorType;
   if (error instanceof HttpStatusError || (httpStatus && httpStatus >= 400)) {
     return "http_error";
   }
 
   const msg = getErrorMessage(error).toLowerCase();
-
   if (
     msg.includes("aborterror") ||
     msg.includes("aborted") ||
@@ -230,7 +225,6 @@ function classifyError(error, httpStatus) {
   ) {
     return "timeout";
   }
-
   if (
     msg.includes("certificate") ||
     msg.includes("cert_") ||
@@ -241,7 +235,6 @@ function classifyError(error, httpStatus) {
   ) {
     return "tls_error";
   }
-
   if (
     msg.includes("outside its approved domain") ||
     msg.includes("unsupported content type") ||
@@ -252,7 +245,6 @@ function classifyError(error, httpStatus) {
   ) {
     return "validation_error";
   }
-
   if (
     msg.includes("fetch failed") ||
     msg.includes("enotfound") ||
@@ -266,11 +258,11 @@ function classifyError(error, httpStatus) {
   ) {
     return "network_error";
   }
-
   return "unknown_error";
 }
 
 function isRetryable(error) {
+  if (error instanceof ErrorPageError) return false;
   if (error instanceof HttpStatusError) {
     return RETRYABLE_STATUSES.has(error.statusCode);
   }
@@ -280,7 +272,11 @@ function isRetryable(error) {
 
 function absolute(href, base) {
   try {
-    const url = new URL(href, base);
+    const raw = String(href || "").trim();
+    if (!raw || raw.startsWith("#") || /^(?:javascript|mailto|tel):/i.test(raw)) {
+      return null;
+    }
+    const url = new URL(raw, base);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     url.hash = "";
     return url.toString();
@@ -320,7 +316,7 @@ function getPdfTitle(url) {
     const filename = new URL(url).pathname.split("/").pop() || "";
     return decodeURIComponent(filename)
       .replace(/\.pdf$/i, "")
-      .replace(/[-_]/g, " ")
+      .replace(/[-_]+/g, " ")
       .trim()
       .slice(0, 240);
   } catch {
@@ -328,25 +324,74 @@ function getPdfTitle(url) {
   }
 }
 
+function detectErrorPage(html, contentType) {
+  const lowerCt = String(contentType || "").toLowerCase();
+  if (lowerCt && !lowerCt.includes("text/html") && !lowerCt.includes("xhtml")) {
+    return null;
+  }
+  const $ = load(html);
+  const title = cleanText($("title").text()).toLowerCase().replace(/[.!]+$/, "");
+  const bodyClone = $("body").clone();
+  bodyClone.find("script, style, noscript").remove();
+  const bodyText = cleanText(bodyClone.text());
+  const bodyLower = bodyText.toLowerCase();
+
+  const badTitles = new Set([
+    "error",
+    "server error",
+    "500 - internal server error",
+    "403 forbidden",
+    "404 not found",
+    "access denied",
+    "request rejected",
+    "service unavailable",
+    "runtime error",
+    "application error",
+    "bad gateway",
+  ]);
+
+  if (
+    bodyLower.includes("the requested url was rejected") ||
+    (bodyLower.includes("request rejected") && bodyLower.includes("support id"))
+  ) {
+    return new ErrorPageError(
+      `Firewall/WAF rejected request: ${bodyText.slice(0, 140)}`,
+      "waf_blocked"
+    );
+  }
+
+  if (badTitles.has(title) || /\b(?:500|502|503|403)\b/.test(title)) {
+    return new ErrorPageError(
+      `Error page returned (title="${title}"): ${bodyText.slice(0, 140) || "no body text"}`,
+      "error_page"
+    );
+  }
+
+  if (html.length < 1500 && /\b(?:error|denied|forbidden|unavailable)\b/i.test(title)) {
+    return new ErrorPageError(
+      `Short error page (${html.length}B, title="${title}"): ${bodyText.slice(0, 140)}`,
+      "error_page"
+    );
+  }
+
+  return null;
+}
+
 function extractCandidates(html, baseUrl, allowedHosts) {
   const $ = load(html);
   const found = new Map();
 
-  $("a[href]").each((_, element) => {
-    const anchor = $(element);
-    const rawHref = String(anchor.attr("href") || "");
+  $("a[href], [data-href]").each((_, element) => {
+    const el = $(element);
+    const rawHref = String(el.attr("href") || el.attr("data-href") || "");
     const url = absolute(rawHref, baseUrl);
-
     if (!url || !isOfficial(url, allowedHosts)) return;
 
-    const anchorText = cleanText(anchor.text());
-    const titleAttribute = cleanText(anchor.attr("title") || "");
-    const ariaLabel = cleanText(anchor.attr("aria-label") || "");
-    const parentText = cleanText(anchor.parent().text());
-    const sectionText = cleanText(
-      anchor.closest("tr, li, article, section").text()
-    );
-
+    const anchorText = cleanText(el.text());
+    const titleAttribute = cleanText(el.attr("title") || "");
+    const ariaLabel = cleanText(el.attr("aria-label") || "");
+    const parentText = cleanText(el.parent().text());
+    const sectionText = cleanText(el.closest("tr, li, article, section").text());
     const isPdf = /\.pdf(?:$|\?)/i.test(url);
 
     if (
@@ -369,12 +414,32 @@ function extractCandidates(html, baseUrl, allowedHosts) {
       ariaLabel ||
       (isPdf ? getPdfTitle(url) : "Official opportunity notification");
 
-    found.set(url, {
-      title,
-      url,
-      pdf: isPdf ? url : null,
-    });
+    found.set(url, { title, url, pdf: isPdf ? url : null });
   });
+
+  // Also capture official PDF URLs embedded in inline scripts or attributes
+  const absPdfRe = /https?:\/\/[^\s"'<>\\]+?\.pdf(?:\?[^\s"'<>\\]*)?/gi;
+  const relPdfRe = /\/[a-zA-Z0-9/_\-.%]+?\.pdf(?:\?[^\s"'<>\\]*)?/gi;
+
+  for (const match of html.matchAll(absPdfRe)) {
+    const url = absolute(match[0], baseUrl);
+    if (url && isOfficial(url, allowedHosts) && !found.has(url)) {
+      const title = getPdfTitle(url);
+      if (looksRelevant(title, url)) {
+        found.set(url, { title, url, pdf: url });
+      }
+    }
+  }
+
+  for (const match of html.matchAll(relPdfRe)) {
+    const url = absolute(match[0], baseUrl);
+    if (url && isOfficial(url, allowedHosts) && !found.has(url)) {
+      const title = getPdfTitle(url);
+      if (looksRelevant(title, url)) {
+        found.set(url, { title, url, pdf: url });
+      }
+    }
+  }
 
   return Array.from(found.values());
 }
@@ -386,7 +451,6 @@ function getIndiaDate() {
     month: "2-digit",
     day: "2-digit",
   }).formatToParts(new Date());
-
   const year = parts.find((p) => p.type === "year")?.value;
   const month = parts.find((p) => p.type === "month")?.value;
   const day = parts.find((p) => p.type === "day")?.value;
@@ -394,9 +458,7 @@ function getIndiaDate() {
 }
 
 function decompressBody(buffer, encodingHeader) {
-  const encoding = String(encodingHeader || "")
-    .toLowerCase()
-    .trim();
+  const encoding = String(encodingHeader || "").toLowerCase().trim();
   if (!encoding || encoding === "identity") return buffer;
   if (encoding.includes("gzip")) {
     return zlib.gunzipSync(buffer, { maxOutputLength: CONFIG.maxHtmlSize });
@@ -405,14 +467,20 @@ function decompressBody(buffer, encodingHeader) {
     return zlib.inflateSync(buffer, { maxOutputLength: CONFIG.maxHtmlSize });
   }
   if (encoding.includes("br")) {
-    return zlib.brotliDecompressSync(buffer, {
-      maxOutputLength: CONFIG.maxHtmlSize,
-    });
+    return zlib.brotliDecompressSync(buffer, { maxOutputLength: CONFIG.maxHtmlSize });
   }
   return buffer;
 }
 
-function requestHtmlOnce(targetUrl, allowedHosts, timeoutMs, onStatus, redirects = 0) {
+function requestHtmlOnce(
+  targetUrl,
+  allowedHosts,
+  timeoutMs,
+  onStatus,
+  redirects = 0,
+  cookieJar = new Map(),
+  referer = ""
+) {
   return new Promise((resolve, reject) => {
     if (redirects > CONFIG.maxRedirects) {
       reject(new Error("Too many redirects"));
@@ -431,7 +499,6 @@ function requestHtmlOnce(targetUrl, allowedHosts, timeoutMs, onStatus, redirects
       reject(new Error("Unsupported URL protocol"));
       return;
     }
-
     if (!isOfficial(parsed.toString(), allowedHosts)) {
       reject(new Error("Source redirected outside its approved domain"));
       return;
@@ -439,25 +506,20 @@ function requestHtmlOnce(targetUrl, allowedHosts, timeoutMs, onStatus, redirects
 
     const isHttps = parsed.protocol === "https:";
     const agent = isHttps
-      ? new https.Agent({
-          secureOptions: constants.SSL_OP_LEGACY_SERVER_CONNECT,
-        })
+      ? new https.Agent({ secureOptions: constants.SSL_OP_LEGACY_SERVER_CONNECT })
       : undefined;
 
     let settled = false;
-
     const cleanup = () => {
       clearTimeout(hardTimer);
       agent?.destroy();
     };
-
     const fail = (err) => {
       if (settled) return;
       settled = true;
       cleanup();
       reject(err);
     };
-
     const succeed = (data) => {
       if (settled) return;
       settled = true;
@@ -465,36 +527,54 @@ function requestHtmlOnce(targetUrl, allowedHosts, timeoutMs, onStatus, redirects
       resolve(data);
     };
 
-    const client = isHttps ? https : http;
+    const headers = {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept:
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Encoding": "gzip, deflate, br",
+      "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8,hi;q=0.7",
+      "Cache-Control": "no-cache",
+      "Upgrade-Insecure-Requests": "1",
+      Connection: "close",
+    };
 
+    if (referer) {
+      headers.Referer = referer;
+    }
+    if (cookieJar.size > 0) {
+      headers.Cookie = Array.from(cookieJar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+    }
+
+    const client = isHttps ? https : http;
     const req = client.get(
       parsed,
-      {
-        agent,
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ApplyRight-Rajasthan/1.0",
-          Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-          "Accept-Encoding": "gzip, deflate, br",
-          "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
-          Connection: "close",
-        },
-        timeout: timeoutMs,
-      },
+      { agent, headers, timeout: timeoutMs },
       (res) => {
         const status = res.statusCode || 0;
         onStatus(status);
+
+        const setCookies = res.headers["set-cookie"];
+        if (Array.isArray(setCookies)) {
+          for (const rawCookie of setCookies) {
+            const pair = String(rawCookie).split(";")[0]?.trim() || "";
+            const eq = pair.indexOf("=");
+            if (eq > 0) {
+              cookieJar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+            }
+          }
+        }
 
         if ([301, 302, 303, 307, 308].includes(status)) {
           const location = res.headers.location;
           res.resume();
           cleanup();
-
           if (!location) {
             fail(new Error("Invalid redirect location"));
             return;
           }
-
           let nextUrl;
           try {
             nextUrl = new URL(location, parsed).toString();
@@ -502,14 +582,15 @@ function requestHtmlOnce(targetUrl, allowedHosts, timeoutMs, onStatus, redirects
             fail(new Error("Invalid redirect URL"));
             return;
           }
-
           settled = true;
           requestHtmlOnce(
             nextUrl,
             allowedHosts,
             timeoutMs,
             onStatus,
-            redirects + 1
+            redirects + 1,
+            cookieJar,
+            parsed.toString()
           )
             .then(resolve)
             .catch(reject);
@@ -551,26 +632,20 @@ function requestHtmlOnce(targetUrl, allowedHosts, timeoutMs, onStatus, redirects
           if (settled) return;
           try {
             const rawBuffer = Buffer.concat(chunks);
-            const decoded = decompressBody(
-              rawBuffer,
-              res.headers["content-encoding"]
-            );
+            const decoded = decompressBody(rawBuffer, res.headers["content-encoding"]);
             const html = decoded.toString("utf8");
             if (!html.trim()) {
               fail(new Error("Source returned an empty page"));
               return;
             }
-            succeed({
-              html,
-              finalUrl: parsed.toString(),
-              httpStatus: status,
-            });
+            const pageErr = detectErrorPage(html, contentType);
+            if (pageErr) {
+              fail(pageErr);
+              return;
+            }
+            succeed({ html, finalUrl: parsed.toString(), httpStatus: status });
           } catch (error) {
-            fail(
-              error instanceof Error
-                ? error
-                : new Error("Failed to read source HTML")
-            );
+            fail(error instanceof Error ? error : new Error("Failed to read source HTML"));
           }
         });
 
@@ -581,18 +656,15 @@ function requestHtmlOnce(targetUrl, allowedHosts, timeoutMs, onStatus, redirects
     const hardTimer = setTimeout(() => {
       req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
     }, timeoutMs);
-
     req.on("timeout", () => {
       req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
     });
-
     req.on("error", fail);
   });
 }
 
 async function fetchSource(source, onAttempt) {
   let lastError = new Error("Source request failed");
-
   for (let attempt = 1; attempt <= CONFIG.maxAttempts; attempt++) {
     onAttempt(attempt);
     try {
@@ -610,7 +682,6 @@ async function fetchSource(source, onAttempt) {
       await sleep(CONFIG.retryDelayMs * attempt);
     }
   }
-
   throw lastError;
 }
 
@@ -632,10 +703,7 @@ async function saveDiscoveries(candidates, sourceName) {
   }
 
   const existingUrls = new Set((existing || []).map((item) => item.source_url));
-  const newCandidates = uniqueCandidates.filter(
-    (item) => !existingUrls.has(item.url)
-  );
-
+  const newCandidates = uniqueCandidates.filter((item) => !existingUrls.has(item.url));
   if (newCandidates.length === 0) return 0;
 
   const rows = newCandidates.map((item) => ({
@@ -655,7 +723,6 @@ async function saveDiscoveries(candidates, sourceName) {
   if (error) {
     throw new Error(`Discovery save failed: ${error.message}`);
   }
-
   return data?.length ?? 0;
 }
 
@@ -674,11 +741,8 @@ async function scanSource(source) {
   try {
     const fetched = await fetchSource(source, (attempt, status) => {
       result.attempts = attempt;
-      if (typeof status === "number") {
-        result.http_status = status;
-      }
+      if (typeof status === "number") result.http_status = status;
     });
-
     result.http_status = fetched.httpStatus;
 
     const candidates = extractCandidates(
@@ -686,20 +750,17 @@ async function scanSource(source) {
       fetched.finalUrl,
       source.allowedHosts
     );
-
     result.scanned = candidates.length;
     result.discovered = await saveDiscoveries(candidates, source.name);
 
     console.log(
-      `  OK: ${source.name} | ${result.scanned} links, ${result.discovered} new (${Date.now() - started}ms)`
+      `  OK: ${source.name} | HTTP ${result.http_status} | ${result.scanned} links, ${result.discovered} new (${Date.now() - started}ms)`
     );
   } catch (error) {
-    if (error instanceof HttpStatusError) {
-      result.http_status = error.statusCode;
-    }
+    if (error instanceof HttpStatusError) result.http_status = error.statusCode;
     result.error_type = classifyError(error, result.http_status);
     result.error = getErrorMessage(error);
-    console.log(`  FAIL: ${source.name} | ${result.error}`);
+    console.log(`  FAIL [${result.error_type}]: ${source.name} | ${result.error}`);
   } finally {
     result.duration_ms = Date.now() - started;
   }
@@ -759,7 +820,6 @@ async function main() {
     const failedSources = report.length - successfulSources;
     const linksFound = report.reduce((sum, r) => sum + r.scanned, 0);
     const newLinks = report.reduce((sum, r) => sum + r.discovered, 0);
-
     const status =
       successfulSources === 0
         ? "failed"
@@ -767,12 +827,10 @@ async function main() {
           ? "partial"
           : "success";
 
-    const finishedAt = new Date().toISOString();
-
     const { error: finishError } = await adminDb
       .from("scan_runs")
       .update({
-        finished_at: finishedAt,
+        finished_at: new Date().toISOString(),
         status,
         total_sources: SOURCES.length,
         successful_sources: successfulSources,
@@ -792,7 +850,6 @@ async function main() {
     console.log(`Sources: ${successfulSources}/${SOURCES.length} successful`);
     console.log(`Links checked: ${linksFound} | New links saved: ${newLinks}`);
     console.log(`Auto-closed expired opportunities: ${autoClose.closed}`);
-    console.log("\nAb https://applyright.vercel.app/admin/discoveries par check karein.");
   } catch (error) {
     const message = getErrorMessage(error);
     await adminDb
@@ -814,7 +871,6 @@ async function main() {
         ],
       })
       .eq("id", run.id);
-
     console.error("\nScanner Error:", message);
     process.exit(1);
   }
