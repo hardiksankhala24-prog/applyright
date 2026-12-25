@@ -3,6 +3,19 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { supabase } from "@/lib/supabase";
+import Link from "next/link";
+
+const navLinkStyle = {
+  display: "inline-block",
+  padding: "8px 14px",
+  borderRadius: "8px",
+  border: "1px solid #d1d5db",
+  background: "#ffffff",
+  color: "#111827",
+  textDecoration: "none",
+  fontSize: "14px",
+  fontWeight: 600,
+} as const;
 
 type FormState = {
   title: string;
@@ -364,7 +377,28 @@ export default function Admin() {
         </div>
 
         {allowed && (
-          <form onSubmit={publish} className="admin-form">
+          <>
+            <nav
+              aria-label="Admin navigation"
+              style={{
+                display: "flex",
+                gap: "10px",
+                flexWrap: "wrap",
+                marginTop: "12px",
+                marginBottom: "16px",
+              }}
+            >
+              <Link href="/" style={navLinkStyle}>
+                &larr; Homepage
+              </Link>
+              <Link href="/admin/discoveries" style={navLinkStyle}>
+                Discoveries Queue
+              </Link>
+              <Link href="/admin/monitoring" style={navLinkStyle}>
+                Scan Monitoring
+              </Link>
+            </nav>
+            <form onSubmit={publish} className="admin-form">
             <h2>Publish verified opportunity</h2>
 
             <div className="admin-grid">
@@ -531,6 +565,7 @@ export default function Admin() {
               official notification before publishing.
             </p>
           </form>
+          </>
         )}
       </div>
     </main>
